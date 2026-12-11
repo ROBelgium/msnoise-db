@@ -4,7 +4,7 @@ This is a Python-based command-line interface (CLI) tool for managing a portable
 
 The tool allows you to install, start, stop, create, and drop databases.
 
-[![Github Action Status](https://github.com/ROBelgium/msnoise-db/actions/workflows/test_linux.yml/badge.svg)](https://github.com/ROBelgium/msnoise-db/actions)
+[![Github Action Status](https://github.com/ROBelgium/msnoise-db/actions/workflows/tests.yml/badge.svg)](https://github.com/ROBelgium/msnoise-db/actions)
 
 
 ## Features

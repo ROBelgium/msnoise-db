@@ -1,0 +1,49 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '0 0 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  conda:
+    name: conda postgresql (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ['3.10', '3.14']
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: conda-incubator/setup-miniconda@v4.0.1
+        with:
+          miniforge-version: latest
+          conda-remove-defaults: true
+          activate-environment: test
+          environment-file: .github/environment.yml
+          python-version: ${{ matrix.python-version }}
+      - run: pip install .
+      - run: pytest -v tests
+
+  system:
+    name: system postgresql (ubuntu, apt)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get install -y postgresql
+      - run: pip install . pytest
+      - run: |
+          export PATH=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1):$PATH
+          pytest -v tests

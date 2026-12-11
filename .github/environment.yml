@@ -1,10 +1,7 @@
 name: test
 channels:
   - conda-forge
-  - defaults
 dependencies:
   - click
-  - pymysql
   - postgresql
-
-
+  - pytest
