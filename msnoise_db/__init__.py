@@ -1,7 +1,6 @@
-from importlib.metadata import version, PackageNotFoundError
+from importlib.metadata import PackageNotFoundError, version
 
 try:
-    __version__ = version("msnoise-db")
-except PackageNotFoundError:
-    # Package not installed (e.g. running from source without pip install -e .)
+    __version__ = version("msnoisedb")
+except PackageNotFoundError:  # running from a source tree, not installed
     __version__ = "unknown"
