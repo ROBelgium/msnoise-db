@@ -205,8 +205,11 @@ class Server:
         pointer = pointer_file(self.port)
         pointer.parent.mkdir(parents=True, exist_ok=True)
         pointer.write_text(str(self.data_dir))
-        click.echo(f"PostgreSQL running on {self.client_host}:{self.port}, "
-                   f"user '{MSNOISE_USER}' (data: {self.data_dir})")
+        click.echo("MSNoiseDB started.\n"
+                   f"Host     : {self.client_host}:{self.port}\n"
+                   f"User     : {MSNOISE_USER}\n"
+                   f"Password : {self.state['msnoise_password']}\n"
+                   f"Data     : {self.data_dir}")
 
     def pg_ctl_start(self):
         # No pipes: on Windows the server would inherit them and block the caller.

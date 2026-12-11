@@ -137,3 +137,8 @@ def test_legacy_cluster_is_secured(env, tmp_path):
         msnoisedb(env, "create-db", "old", "--port", "5196", cwd=tmp_path)
     finally:
         msnoisedb(env, "stop", "--port", "5196", cwd=tmp_path)
+
+
+def test_package_version():
+    import msnoise_db
+    assert msnoise_db.__version__ != "unknown"

@@ -1,126 +1,97 @@
-# MSNoise-DB CLI Tool
+# MSNoiseDB
 
-This is a Python-based command-line interface (CLI) tool for managing a portable postgresql server for MSNoise.
+A PostgreSQL server for [MSNoise](https://www.msnoise.org) that you run as a
+normal user: no system privileges, no server administration. Use it when
+several MSNoise workers run in parallel (SQLite cannot handle concurrent
+writes).
 
-The tool allows you to install, start, stop, create, and drop databases.
+[![Tests](https://github.com/ROBelgium/msnoise-db/actions/workflows/tests.yml/badge.svg)](https://github.com/ROBelgium/msnoise-db/actions/workflows/tests.yml)
 
-[![Github Action Status](https://github.com/ROBelgium/msnoise-db/actions/workflows/tests.yml/badge.svg)](https://github.com/ROBelgium/msnoise-db/actions)
+## Install
 
-
-## Features
-
-- Setup PostgreSQL.
-- Start PostgreSQL server in the background (custom port by default 5099, configurable)
-- Stop PostgreSQL server.
-- Create a new database.
-- Drop an existing database.
-
-## Prerequisites
-
-- Python 3.11 or above.
-- `click` package: Install using `conda install -c conda-forge click`.
-- `postgresql` package: Install using `conda install -c conda-forge postgresql`.
-
-## Installation
-
-1. Install the code
-
-    ```sh
-    pip install git+https://github.com/ROBelgium/msnoise-db
-    ```
-
-    if your console doesn't have git, you can access the zip directly:
-
-    ```sh
-    pip install https://github.com/ROBelgium/msnoise-db/archive.master.zip
-    ```
-   
-
-3. Create a new folder to store the database data
-
-
-## Usage
-
-### Start a PostgreSQL Server (and set up if not existing)
-
-Start the PostgreSQL server in the background.
+MSNoiseDB needs the PostgreSQL binaries (`initdb`, `pg_ctl`, `psql`, ...) on
+the `PATH`. The easiest is conda-forge:
 
 ```sh
+conda install -c conda-forge postgresql
+pip install msnoisedb
+```
+
+A system PostgreSQL works too (Debian/Ubuntu: add
+`/usr/lib/postgresql/<version>/bin` to the `PATH`).
+
+## Start and stop
+
+```sh
+mkdir ~/msnoisedb
+cd ~/msnoisedb
 msnoisedb start
 ```
 
-### Stop PostgreSQL Server
+The first start creates the cluster in `./postgres_data` and the user
+`msnoise` (password `msnoise`). It prints the connection details:
 
-Stop the running PostgreSQL server.
+```text
+MSNoiseDB started.
+Host     : localhost:5099
+User     : msnoise
+Password : msnoise
+Data     : /home/me/msnoisedb/postgres_data
+```
+
+Later commands find the server from any folder (it remembers the data
+directory per port). `--data-dir` or the `MSNOISEDB_DATA` variable choose
+another one.
 
 ```sh
+msnoisedb status
 msnoisedb stop
 ```
 
-### Create a New Database
-
-Create a new database.
+## Databases
 
 ```sh
-msnoisedb create-db DATABASE_NAME
-```
-
-### Drop an Existing Database
-
-Drop an existing database.
-
-```sh
-msnoisedb drop-db DATABASE_NAME
-```
-
-### List databases
-
-Drop an existing database.
-
-```sh
+msnoisedb create-db msnoise_myproject
 msnoisedb list-db
+msnoisedb drop-db msnoise_myproject      # asks for confirmation
+msnoisedb dump msnoise_myproject backup.dump
+msnoisedb restore msnoise_copy backup.dump
 ```
 
-## Configuring an MSNoise project
+Then, in the MSNoise project folder, `msnoise db init`:
 
-Create a new project database
-
-```sh
-msnoisedb create-db test_database
-```
-
-Initialise the db in msnoise:
-
-```sh
-msnoise db init
-```
-
-```sh
-Launching the init
-Welcome to MSNoise
-
-What database technology do you want to use?
- [1] sqlite
- [2] mysql
+```text
  [3] postgresql
 Choice: 3
-Server: [localhost]: localhost:5099
-Database: [msnoise]: test_database
-Username: [msnoise]: msnoise
-Password (not shown as you type): msnoise
-Table prefix: []:
-Installation Done! - Go to Configuration Step!
+Hostname [localhost:5099]: localhost:5099
+Database name [msnoise]: msnoise_myproject
+Username [msnoise]: msnoise
+Password: msnoise
 ```
 
+## Security
+
+- Only this machine can connect, always with a password (scram-sha-256).
+- The PostgreSQL superuser has a random password, stored in
+  `postgres_data/msnoisedb.json`, readable by you only.
+- The default `msnoise` password is known to everybody. On a shared machine
+  (cluster login node, lab server), set your own:
+  `msnoisedb start --password ...`, and use it in `msnoise db init`.
+- Workers on other machines (e.g. cluster compute nodes) need
+  `msnoisedb start --allow 10.0.0.0/8` (your network). This opens the
+  `msnoise` user to that network, so use a real password.
+- Clusters created by MSNoiseDB 0.1 accepted any password. They are
+  secured automatically on the next `start`.
 
 ## Notes
 
-- **Supported Platforms**: The tool is designed to work on Windows, Linux and MacOS platforms.
+- Keep `postgres_data` on a local disk, not on a network file system
+  (NFS, GPFS, Lustre).
+- The server accepts 1000 connections, enough for many workers.
+- After a PostgreSQL major upgrade (e.g. 16 → 17), the old data directory
+  does not start. Install the old version, `dump` the databases, then
+  `restore` them in a new data directory.
 
 ## License
 
-This project is licensed under the EUPL License. See the [LICENSE](LICENSE.TXT) file for more details.
-
-## Acknowledgements
-
-- [Click](https://palletsprojects.com/p/click/) for creating powerful command-line interfaces.
+EUPL 1.2, see [LICENSE.TXT](LICENSE.TXT).

@@ -6,9 +6,6 @@ build/
 # setuptools-scm generated version file (written at build time, not committed)
 msnoise_db/_version.py
 
-# Old version tracking file (replaced by setuptools-scm)
-msnoise_db/RELEASE-VERSION
-
 # Python
 __pycache__/
 *.py[cod]
