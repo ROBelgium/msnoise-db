@@ -59,6 +59,11 @@ def literal(value):
     return "'" + value.replace("'", "''") + "'"
 
 
+def interactive():
+    """Questions are asked unless MSNOISEDB_PASSWORD is set (scripts, batch jobs)."""
+    return "MSNOISEDB_PASSWORD" not in os.environ
+
+
 def ask_password():
     """Prompt twice for the msnoise password, or read MSNOISEDB_PASSWORD (scripts, jobs)."""
     password = os.environ.get("MSNOISEDB_PASSWORD")
@@ -102,7 +107,7 @@ def parse_allow(values):
 
 
 def ask_allow():
-    """First start: which machines may connect."""
+    """Setup: which machines may connect."""
     try:
         node = node_network()
     except click.ClickException:
@@ -120,22 +125,25 @@ def ask_allow():
     return parse_allow([click.prompt("Network (e.g. 10.1.0.0/16)")])
 
 
-def pointer_file(port):
-    """Remembers which data directory serves a port, so commands work from any folder."""
-    return Path(click.get_app_dir("msnoisedb")) / f"port{port}.txt"
+def pointer_file():
+    """The last data directory set up or started, so commands work from any folder."""
+    return Path(click.get_app_dir("msnoisedb")) / "data_dir.txt"
 
 
 class Server:
-    def __init__(self, data_dir, port=DEFAULT_PORT, host="localhost"):
-        self.port = port
-        self.host = host
+    def __init__(self, data_dir=None, port=None, host=None):
+        """data_dir: given, else ./postgres_data if it exists, else the last one used.
+        port, host: given, else the stored ones."""
         if data_dir:
             self.data_dir = Path(data_dir).resolve()
-        elif (Path.cwd() / "postgres_data").exists() or not pointer_file(port).exists():
+        elif (Path.cwd() / "postgres_data").exists() or not pointer_file().exists():
             self.data_dir = Path.cwd() / "postgres_data"
         else:
-            self.data_dir = Path(pointer_file(port).read_text().strip())
+            self.data_dir = Path(pointer_file().read_text().strip())
         self.state_path = self.data_dir / STATE_FILE
+        stored = self.state if self.state_path.exists() else {}
+        self.port = port or stored.get("port", DEFAULT_PORT)
+        self.host = host or stored.get("host", "localhost")
 
     @property
     def client_host(self):
@@ -258,33 +266,47 @@ class Server:
         click.echo(f"Allowed networks: {', '.join(self.state['allow']) or 'none'}")
 
     # --- commands ----------------------------------------------------------
+    def setup(self, allow=None):
+        """Create the cluster and the msnoise user, then start."""
+        if self.is_initialised():
+            raise click.ClickException(
+                f"{self.data_dir} already holds a cluster. Use 'msnoisedb start'.")
+        password = ask_password()
+        if allow is None:
+            allow = ask_allow() if interactive() else []
+        self.init()
+        self.save_state(port=self.port, host=self.host, allow=allow)
+        self.check_version()
+        self.write_config()
+        self.pg_ctl_start()
+        self.create_msnoise_user(password)
+        self.started()
+
     def start(self, allow=None):
         """allow: networks to store (None: keep the stored ones, []: none)."""
+        if not self.is_initialised():
+            raise click.ClickException(
+                f"No MSNoiseDB in {self.data_dir}. Create one with 'msnoisedb setup', "
+                "or give its folder with --data-dir.")
         if self.is_running():
             click.echo(f"Server already running for {self.data_dir}")
             if allow is not None:
                 self.save_state(allow=allow)
                 self.apply_allow()
             return
-        password = None
-        if not self.is_initialised():
-            interactive = "MSNOISEDB_PASSWORD" not in os.environ
-            password = ask_password()
-            if allow is None and interactive:
-                allow = ask_allow()
-            self.init()
         self.check_version()
         legacy = not self.state_path.exists()
         if legacy:
             self.write_config_legacy(allow or [])
         else:
+            self.save_state(port=self.port, host=self.host)
             if allow is not None:
                 self.save_state(allow=allow)
             self.write_config()
         self.pg_ctl_start()
         if legacy:
             self.secure_legacy_cluster()
-            self.save_state(allow=allow or [])
+            self.save_state(port=self.port, host=self.host, allow=allow or [])
             self.write_config()
             pg_run(["pg_ctl", "reload", "-D", str(self.data_dir)])
             # scram cannot check the old md5 hash: set the old default again.
@@ -292,8 +314,10 @@ class Server:
             self.set_password(LEGACY_PASSWORD)
             click.echo(f"The '{MSNOISE_USER}' password is still '{LEGACY_PASSWORD}'. "
                        "Change it with 'msnoisedb password'.")
-        self.create_msnoise_user(password)
-        pointer = pointer_file(self.port)
+        self.started()
+
+    def started(self):
+        pointer = pointer_file()
         pointer.parent.mkdir(parents=True, exist_ok=True)
         pointer.write_text(str(self.data_dir))
         allowed = ", ".join(self.state.get("allow", [])) or "this machine only"
@@ -376,12 +400,19 @@ class Server:
 
 def server_options(f):
     f = click.option("--data-dir", type=click.Path(file_okay=False), envvar="MSNOISEDB_DATA",
-                     help="Data directory (default: ./postgres_data, or the one "
-                          "last started on this port).")(f)
-    f = click.option("--host", default="localhost", show_default=True,
-                     help="Address to listen on.")(f)
-    f = click.option("--port", default=DEFAULT_PORT, show_default=True)(f)
+                     help="Data directory (default: ./postgres_data if it exists, "
+                          "else the last one used).")(f)
+    f = click.option("--host", help="Address to listen on (default: as set up, "
+                                    "localhost).")(f)
+    f = click.option("--port", type=int, help=f"Port (default: as set up, {DEFAULT_PORT}).")(f)
     return f
+
+
+def allow_option(f):
+    return click.option(
+        "--allow", multiple=True, metavar="NETWORK",
+        help="Also accept the msnoise user from this network: e.g. 10.1.0.0/16, "
+             "'node' (this node's /24) or 'none'. Repeatable, remembered.")(f)
 
 
 @click.group()
@@ -392,16 +423,28 @@ def cli():
 
 @cli.command()
 @server_options
-@click.option("--allow", multiple=True, metavar="NETWORK",
-              help="Also accept the msnoise user from this network: e.g. 10.1.0.0/16, "
-                   "'node' (this node's /24) or 'none'. Repeatable, remembered.")
-def start(port, host, data_dir, allow):
-    """Start the server.
+@allow_option
+def setup(port, host, data_dir, allow):
+    """Create a new MSNoiseDB (once) and start it.
 
-    The first start creates the data directory and asks for the msnoise
-    password and the allowed networks. Without questions (scripts, jobs):
-    MSNOISEDB_PASSWORD=... msnoisedb start --allow node
+    Asks for the data directory, port, msnoise password and allowed networks.
+    Without questions (scripts, jobs):
+    MSNOISEDB_PASSWORD=... msnoisedb setup --allow node
     """
+    if interactive():
+        if not data_dir:
+            data_dir = click.prompt("Data directory", default=str(Path.cwd() / "postgres_data"))
+        if not port:
+            port = click.prompt("Port", default=DEFAULT_PORT, type=int)
+    Server(data_dir or Path.cwd() / "postgres_data", port, host).setup(
+        parse_allow(allow) if allow else None)
+
+
+@cli.command()
+@server_options
+@allow_option
+def start(port, host, data_dir, allow):
+    """Start the server set up with 'msnoisedb setup'."""
     Server(data_dir, port, host).start(parse_allow(allow) if allow else None)
 
 

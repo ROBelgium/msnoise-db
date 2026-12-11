@@ -36,7 +36,7 @@ def psql(env, sql, user="msnoise", password="msnoise", db="postgres", port=PORT)
 @pytest.fixture(scope="module")
 def server(env, tmp_path_factory):
     project = tmp_path_factory.mktemp("project")
-    msnoisedb(env, "start", "--port", PORT, cwd=project)
+    msnoisedb(env, "setup", "--port", PORT, cwd=project)
     yield project
     msnoisedb(env, "stop", "--port", PORT, cwd=project, check=False)
 
@@ -91,14 +91,14 @@ def test_change_password(env, server):
     msnoisedb(env, "password", "--port", PORT, cwd=server)  # back to MSNOISEDB_PASSWORD
 
 
-def test_first_start_asks_password(env, tmp_path):
+def test_setup_asks_questions(env, tmp_path):
     prompt_env = {k: v for k, v in env.items() if k != "MSNOISEDB_PASSWORD"}
     data = tmp_path / "pg"
-    r = msnoisedb(prompt_env, "start", "--port", "5194", "--data-dir", str(data),
+    r = msnoisedb(prompt_env, "setup", "--port", "5194", "--data-dir", str(data),
                   input="\n\n", check=False)
     assert r.returncode != 0 and not data.exists()  # empty password refused
-    r = msnoisedb(prompt_env, "start", "--port", "5194", "--data-dir", str(data),
-                  input="pw1\npw1\n3\n10.9.0.0/16\n")
+    r = msnoisedb(prompt_env, "setup", input=f"{data}\n5194\npw1\npw1\n3\n10.9.0.0/16\n",
+                  cwd=tmp_path)
     try:
         assert "pw1" not in r.stdout
         assert psql(env, "select 1", password="pw1", port="5194").returncode == 0
@@ -134,7 +134,7 @@ def test_allow_network(env, tmp_path):
     data = tmp_path / "pg"
     args = ("--port", "5197", "--data-dir", str(data))
     line = "host all msnoise 10.0.0.0/8 scram-sha-256"
-    msnoisedb(env, "start", *args, "--allow", "10.0.0.0/8")
+    msnoisedb(env, "setup", *args, "--allow", "10.0.0.0/8")
     try:
         assert line in (data / "pg_hba.conf").read_text()
         assert "trust" not in (data / "pg_hba.conf").read_text()
@@ -174,6 +174,25 @@ def test_package_version():
 
 
 def test_allow_rejects_garbage(env, tmp_path):
-    r = msnoisedb(env, "start", "--port", "5193", "--data-dir", str(tmp_path / "pg"),
+    r = msnoisedb(env, "setup", "--port", "5193", "--data-dir", str(tmp_path / "pg"),
                   "--allow", "0.0.0.0/0 trust", check=False)
     assert r.returncode == 2 and not (tmp_path / "pg").exists()
+
+
+def test_start_never_creates(env, tmp_path):
+    r = msnoisedb(env, "start", "--data-dir", str(tmp_path / "pg"), check=False)
+    assert r.returncode == 1 and "msnoisedb setup" in r.stderr
+    assert not (tmp_path / "pg").exists()
+
+
+def test_setup_once_and_port_remembered(env, tmp_path):
+    data = str(tmp_path / "pg")
+    msnoisedb(env, "setup", "--port", "5191", "--data-dir", data)
+    try:
+        r = msnoisedb(env, "setup", "--port", "5191", "--data-dir", data, check=False)
+        assert r.returncode == 1 and "msnoisedb start" in r.stderr
+        msnoisedb(env, "stop", "--data-dir", data)
+        assert "5191" in msnoisedb(env, "start", "--data-dir", data).stdout
+        assert psql(env, "select 1", port="5191").returncode == 0
+    finally:
+        msnoisedb(env, "stop", "--data-dir", data)

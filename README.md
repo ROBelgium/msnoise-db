@@ -20,19 +20,20 @@ pip install msnoisedb
 A system PostgreSQL works too (Debian/Ubuntu: add
 `/usr/lib/postgresql/<version>/bin` to the `PATH`).
 
-## Start and stop
+## Setup (once)
 
 ```sh
 mkdir ~/msnoisedb
 cd ~/msnoisedb
-msnoisedb start
+msnoisedb setup
 ```
 
-The first start creates the cluster in `./postgres_data` and the user
-`msnoise`. It asks for the `msnoise` password and which machines may
-connect:
+It asks for the data directory, port, the `msnoise` password and which
+machines may connect, then starts the server:
 
 ```text
+Data directory [/home/me/msnoisedb/postgres_data]:
+Port [5099]:
 Password for the 'msnoise' user:
 Repeat for confirmation:
 Accept connections from:
@@ -50,23 +51,27 @@ Data     : /home/me/msnoisedb/postgres_data
 Without questions (scripts, batch jobs):
 
 ```sh
-MSNOISEDB_PASSWORD='...' msnoisedb start --allow node
+MSNOISEDB_PASSWORD='...' msnoisedb setup --allow node
 ```
 
-`--allow` takes a network (`10.1.0.0/16`), `node` (this node's /24) or
-`none`. It is remembered; on a running server it is applied at once (a
-restart is needed when going from "this machine only" to a network).
-Change the password with `msnoisedb password` (asked twice).
-
-Later commands find the server from any folder (it remembers the data
-directory per port). `--data-dir` or the `MSNOISEDB_DATA` variable choose
-another one.
+## Start and stop
 
 ```sh
+msnoisedb start
 msnoisedb status
 msnoisedb stop
-msnoisedb password
+msnoisedb password      # change the msnoise password (asked twice)
 ```
+
+These commands work from any folder: they use `./postgres_data` if it
+exists, else the last data directory used (`--data-dir` or
+`MSNOISEDB_DATA` to choose). `start` never creates a cluster and never asks
+questions.
+
+`--allow` (on `setup` or `start`) takes a network (`10.1.0.0/16`), `node`
+(this node's /24) or `none`. It is remembered; on a running server it is
+applied at once (a restart is needed when going from "this machine only" to
+a network).
 
 ## Databases
 
@@ -97,7 +102,7 @@ On other nodes (HPC workers), the hostname is the server node's name, e.g.
 - Only this machine can connect, always with a password (scram-sha-256).
 - The PostgreSQL superuser has a random password, stored in
   `postgres_data/msnoisedb.json`, readable by you only.
-- The `msnoise` password is chosen at the first start. Passwords are never
+- The `msnoise` password is chosen at setup. Passwords are never
   command line arguments (visible to other users in `ps`).
 - `--allow` opens only the `msnoise` user to that network. Check with your
   HPC admins that port 5099 is reachable and a server may run on the node.
