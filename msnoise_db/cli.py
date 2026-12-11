@@ -462,8 +462,8 @@ def setup(port, host, data_dir, allow, max_connections, shared_buffers):
     """Create a new MSNoiseDB (once) and start it.
 
     Asks for the data directory, port, msnoise password and allowed networks.
-    Without questions (scripts, jobs):
-    MSNOISEDB_PASSWORD=... msnoisedb setup --allow node
+    Without questions (scripts, jobs): set the MSNOISEDB_PASSWORD environment
+    variable and give the options, e.g. --allow node.
     """
     if interactive():
         if not data_dir:

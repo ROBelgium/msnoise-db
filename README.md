@@ -17,10 +17,16 @@ conda install -c conda-forge postgresql
 pip install msnoisedb
 ```
 
-A system PostgreSQL works too (Debian/Ubuntu: add
-`/usr/lib/postgresql/<version>/bin` to the `PATH`).
+A system PostgreSQL works too, with its `bin` folder on the `PATH`:
+
+- Debian/Ubuntu: `/usr/lib/postgresql/<version>/bin`
+- macOS (Homebrew): `$(brew --prefix postgresql@17)/bin`
+- Windows (EDB installer): `C:\Program Files\PostgreSQL\<version>\bin`
 
 ## Setup (once)
+
+Create a folder for the server and run `setup` in it (Linux, macOS and
+Windows PowerShell; in `cmd.exe` use `%USERPROFILE%\msnoisedb`):
 
 ```sh
 mkdir ~/msnoisedb
@@ -48,12 +54,24 @@ Allowed  : this machine only
 Data     : /home/me/msnoisedb/postgres_data
 ```
 
+(Paths and the network are examples; on Windows the data directory is e.g.
+`C:\Users\me\msnoisedb\postgres_data`.)
+
 Without questions (scripts, batch jobs), give the password in the
 `MSNOISEDB_PASSWORD` variable. Read it without echo, so it stays out of the
-shell history:
+shell history.
+
+Linux, macOS (bash, zsh):
 
 ```sh
 read -rs MSNOISEDB_PASSWORD && export MSNOISEDB_PASSWORD
+msnoisedb setup --allow node
+```
+
+Windows (PowerShell):
+
+```powershell
+$env:MSNOISEDB_PASSWORD = [Net.NetworkCredential]::new("", (Read-Host -AsSecureString "Password")).Password
 msnoisedb setup --allow node
 ```
 
@@ -63,8 +81,10 @@ msnoisedb setup --allow node
 msnoisedb start
 msnoisedb status
 msnoisedb stop
-msnoisedb password      # change the msnoise password (asked twice)
+msnoisedb password
 ```
+
+`password` changes the `msnoise` password (asked twice).
 
 These commands work from any folder: they use `./postgres_data` if it
 exists, else the last data directory used (`--data-dir` or
@@ -84,10 +104,13 @@ The server does not restart by itself after a reboot: run `msnoisedb start`.
 ```sh
 msnoisedb create-db msnoise_myproject
 msnoisedb list-db
-msnoisedb drop-db msnoise_myproject      # asks for confirmation
+msnoisedb drop-db msnoise_myproject
 msnoisedb dump msnoise_myproject backup.dump
 msnoisedb restore msnoise_copy backup.dump
 ```
+
+`drop-db` asks for confirmation (`--yes` to skip). `dump` and `restore` use
+PostgreSQL's own format (`pg_dump -Fc`).
 
 Then, in the MSNoise project folder, `msnoise db init`:
 
@@ -119,8 +142,9 @@ On other nodes (HPC workers), the hostname is the server node's name, e.g.
   anyone who knows it can read, change or drop your MSNoise projects. Choose
   a real one on shared machines (cluster login nodes, lab servers).
 - MSNoise stores this password in clear in each project's `db.ini`. Keep
-  project folders private (`chmod 700`), and update `db.ini` after
-  `msnoisedb password`.
+  project folders private (Linux/macOS: `chmod 700 <folder>`; Windows:
+  folders in your user profile are private by default), and update
+  `db.ini` after `msnoisedb password`.
 - Passwords are never command line arguments (other users see those in
   `ps`).
 - Clusters created by MSNoiseDB 0.1 accepted any password, from any local
