@@ -14,7 +14,7 @@ def env(tmp_path_factory):
     home = tmp_path_factory.mktemp("home")
     e = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
     e.update(HOME=str(home), XDG_CONFIG_HOME=str(home), APPDATA=str(home),
-             PGGSSENCMODE="disable")
+             PGGSSENCMODE="disable", MSNOISEDB_PASSWORD="msnoise")
     return e
 
 
@@ -79,10 +79,33 @@ def test_other_folder_finds_server(env, server, tmp_path):
 
 
 def test_change_password(env, server):
-    msnoisedb(env, "start", "--port", PORT, "--password", "s3cr'et", cwd=server)
+    prompt_env = {k: v for k, v in env.items() if k != "MSNOISEDB_PASSWORD"}
+    r = msnoisedb(prompt_env, "password", "--port", PORT, cwd=server,
+                  input="s3cr'et\nother\n", check=False)
+    assert r.returncode != 0  # confirmation differs
+    assert psql(env, "select 1").returncode == 0
+    msnoisedb(prompt_env, "password", "--port", PORT, cwd=server,
+              input="s3cr'et\ns3cr'et\n")
     assert psql(env, "select 1", password="s3cr'et").returncode == 0
     assert psql(env, "select 1").returncode != 0
-    msnoisedb(env, "start", "--port", PORT, "--password", "msnoise", cwd=server)
+    msnoisedb(env, "password", "--port", PORT, cwd=server)  # back to MSNOISEDB_PASSWORD
+
+
+def test_first_start_asks_password(env, tmp_path):
+    prompt_env = {k: v for k, v in env.items() if k != "MSNOISEDB_PASSWORD"}
+    data = tmp_path / "pg"
+    r = msnoisedb(prompt_env, "start", "--port", "5194", "--data-dir", str(data),
+                  input="\n\n", check=False)
+    assert r.returncode != 0 and not data.exists()  # empty password refused
+    r = msnoisedb(prompt_env, "start", "--port", "5194", "--data-dir", str(data),
+                  input="pw1\npw1\n3\n10.9.0.0/16\n")
+    try:
+        assert "pw1" not in r.stdout
+        assert psql(env, "select 1", password="pw1", port="5194").returncode == 0
+        assert psql(env, "select 1", port="5194").returncode != 0
+        assert "host all msnoise 10.9.0.0/16" in (data / "pg_hba.conf").read_text()
+    finally:
+        msnoisedb(env, "stop", "--data-dir", str(data))
 
 
 def test_dump_restore(env, server, tmp_path):
@@ -109,15 +132,21 @@ def test_not_running_fails(env, tmp_path):
 
 def test_allow_network(env, tmp_path):
     data = tmp_path / "pg"
-    msnoisedb(env, "start", "--port", "5197", "--data-dir", str(data),
-              "--allow", "10.0.0.0/8")
+    args = ("--port", "5197", "--data-dir", str(data))
+    line = "host all msnoise 10.0.0.0/8 scram-sha-256"
+    msnoisedb(env, "start", *args, "--allow", "10.0.0.0/8")
     try:
-        hba = (data / "pg_hba.conf").read_text()
-        assert "host all msnoise 10.0.0.0/8 scram-sha-256" in hba
-        assert "trust" not in hba
+        assert line in (data / "pg_hba.conf").read_text()
+        assert "trust" not in (data / "pg_hba.conf").read_text()
         assert "listen_addresses = '*'" in (data / "msnoisedb.conf").read_text()
+        msnoisedb(env, "stop", *args)
+        msnoisedb(env, "start", *args)  # remembered
+        assert line in (data / "pg_hba.conf").read_text()
+        r = msnoisedb(env, "start", *args, "--allow", "none")  # running: reload
+        assert line not in (data / "pg_hba.conf").read_text()
+        assert "restart" in r.stdout
     finally:
-        msnoisedb(env, "stop", "--data-dir", str(data))
+        msnoisedb(env, "stop", *args)
 
 
 def test_legacy_cluster_is_secured(env, tmp_path):
@@ -142,3 +171,9 @@ def test_legacy_cluster_is_secured(env, tmp_path):
 def test_package_version():
     import msnoise_db
     assert msnoise_db.__version__ != "unknown"
+
+
+def test_allow_rejects_garbage(env, tmp_path):
+    r = msnoisedb(env, "start", "--port", "5193", "--data-dir", str(tmp_path / "pg"),
+                  "--allow", "0.0.0.0/0 trust", check=False)
+    assert r.returncode == 2 and not (tmp_path / "pg").exists()

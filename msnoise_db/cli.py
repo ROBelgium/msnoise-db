@@ -6,11 +6,14 @@ from this machine only, with a password (scram-sha-256), unless ``--allow``
 opens a network to the ``msnoise`` user.
 """
 import getpass
+import ipaddress
 import json
 import os
 import secrets
 import shutil
+import socket
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -19,7 +22,7 @@ import click
 DEFAULT_PORT = 5099
 SUPERUSER = "postgres"
 MSNOISE_USER = "msnoise"
-MSNOISE_PASSWORD = "msnoise"
+LEGACY_PASSWORD = "msnoise"
 STATE_FILE = "msnoisedb.json"
 CONF_FILE = "msnoisedb.conf"
 LOOPBACK = ("127.0.0.1/32", "::1/128")
@@ -54,6 +57,67 @@ def pg_run(cmd, password=None, input=None, capture=True):
 def literal(value):
     """SQL string literal. Secrets go through stdin, never argv (visible in ps)."""
     return "'" + value.replace("'", "''") + "'"
+
+
+def ask_password():
+    """Prompt twice for the msnoise password, or read MSNOISEDB_PASSWORD (scripts, jobs)."""
+    password = os.environ.get("MSNOISEDB_PASSWORD")
+    if password is None:
+        # getpass reads the console directly on Windows: only hide on a real terminal.
+        password = click.prompt(f"Password for the '{MSNOISE_USER}' user",
+                                hide_input=sys.stdin.isatty(), confirmation_prompt=True)
+    if not password:
+        raise click.ClickException("Empty password.")
+    return password
+
+
+def node_network(prefix=24):
+    """The /24 network of this node's main IP address, e.g. 10.1.2.0/24."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        try:
+            sock.connect(("10.255.255.255", 1))  # no packet sent, picks the main interface
+            ip = sock.getsockname()[0]
+        except OSError:
+            ip = "127.0.0.1"
+    if ip.startswith("127."):
+        raise click.ClickException("Cannot find this node's network address. "
+                                   "Give it explicitly: --allow 10.1.0.0/16")
+    return str(ipaddress.ip_network(f"{ip}/{prefix}", strict=False))
+
+
+def parse_allow(values):
+    """--allow values -> list of networks. 'none': no network, 'node': this node's /24."""
+    networks = []
+    for v in values:
+        if v == "none":
+            continue
+        if v == "node":
+            v = node_network()
+        try:
+            networks.append(str(ipaddress.ip_network(v, strict=False)))
+        except ValueError:
+            raise click.BadParameter(f"'{v}' is not a network (e.g. 10.1.0.0/16), "
+                                     "'node' or 'none'.", param_hint="--allow")
+    return networks
+
+
+def ask_allow():
+    """First start: which machines may connect."""
+    try:
+        node = node_network()
+    except click.ClickException:
+        node = None
+    click.echo("Accept connections from:\n [1] this machine only")
+    if node:
+        click.echo(f" [2] the network of this node ({node}), e.g. HPC compute nodes")
+    click.echo(" [3] another network")
+    choice = click.prompt("Choice", type=click.Choice(["1", "2", "3"] if node else ["1", "3"]),
+                          default="1", show_choices=False)
+    if choice == "1":
+        return []
+    if choice == "2":
+        return [node]
+    return parse_allow([click.prompt("Network (e.g. 10.1.0.0/16)")])
 
 
 def pointer_file(port):
@@ -140,8 +204,10 @@ class Server:
                 "start it and 'msnoisedb dump' your databases, then restore them in a new "
                 "data directory.")
 
-    def write_config(self, allow):
-        """Rewrite msnoisedb.conf and pg_hba.conf from the command line options."""
+    def write_config(self, allow=None):
+        """Rewrite msnoisedb.conf and pg_hba.conf (allow: networks, default: stored ones)."""
+        if allow is None:
+            allow = self.state.get("allow", [])
         conf = self.data_dir / "postgresql.conf"
         include = f"include_if_exists = '{CONF_FILE}'"
         if include not in conf.read_text():
@@ -170,46 +236,81 @@ class Server:
             input=f'ALTER ROLE "{user}" PASSWORD {literal(password)};\n')
         self.save_state(superuser=user, password=password)
 
-    def setup_msnoise_user(self, password, force):
-        self.psql(f"""
-            SELECT 'CREATE ROLE {MSNOISE_USER} LOGIN CREATEDB'
-            WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{MSNOISE_USER}')
-            \\gexec
-        """)
-        if force or "msnoise_password" not in self.state:
-            password = password or MSNOISE_PASSWORD
-            self.psql(f"ALTER ROLE {MSNOISE_USER} PASSWORD {literal(password)};\n")
-            self.save_state(msnoise_password=password)
+    def set_password(self, password):
+        self.psql(f"ALTER ROLE {MSNOISE_USER} PASSWORD {literal(password)};\n")
+
+    def create_msnoise_user(self, password=None):
+        exists = self.psql(f"SELECT 1 FROM pg_roles WHERE rolname = '{MSNOISE_USER}';",
+                           tuples=True).strip()
+        if not exists:
+            self.psql(f"CREATE ROLE {MSNOISE_USER} LOGIN CREATEDB;\n")
+            self.set_password(password or ask_password())
+
+    def apply_allow(self):
+        """New allowed networks on a running server: reload, or tell to restart."""
+        conf = self.data_dir / CONF_FILE
+        before = conf.read_text()
+        self.write_config()
+        pg_run(["pg_ctl", "reload", "-D", str(self.data_dir)])
+        if conf.read_text() != before:
+            click.echo("The listen address changed: restart the server "
+                       "(msnoisedb stop, msnoisedb start).")
+        click.echo(f"Allowed networks: {', '.join(self.state['allow']) or 'none'}")
 
     # --- commands ----------------------------------------------------------
-    def start(self, password=None, allow=()):
+    def start(self, allow=None):
+        """allow: networks to store (None: keep the stored ones, []: none)."""
         if self.is_running():
             click.echo(f"Server already running for {self.data_dir}")
-            if password:
-                self.setup_msnoise_user(password, force=True)
+            if allow is not None:
+                self.save_state(allow=allow)
+                self.apply_allow()
             return
+        password = None
         if not self.is_initialised():
+            interactive = "MSNOISEDB_PASSWORD" not in os.environ
+            password = ask_password()
+            if allow is None and interactive:
+                allow = ask_allow()
             self.init()
         self.check_version()
         legacy = not self.state_path.exists()
         if legacy:
-            self.write_config_legacy(allow)
+            self.write_config_legacy(allow or [])
         else:
-            self.write_config(allow)
+            if allow is not None:
+                self.save_state(allow=allow)
+            self.write_config()
         self.pg_ctl_start()
         if legacy:
             self.secure_legacy_cluster()
-            self.write_config(allow)
+            self.save_state(allow=allow or [])
+            self.write_config()
             pg_run(["pg_ctl", "reload", "-D", str(self.data_dir)])
-        self.setup_msnoise_user(password, force=bool(password) or legacy)
+            # scram cannot check the old md5 hash: set the old default again.
+            self.create_msnoise_user(LEGACY_PASSWORD)
+            self.set_password(LEGACY_PASSWORD)
+            click.echo(f"The '{MSNOISE_USER}' password is still '{LEGACY_PASSWORD}'. "
+                       "Change it with 'msnoisedb password'.")
+        self.create_msnoise_user(password)
         pointer = pointer_file(self.port)
         pointer.parent.mkdir(parents=True, exist_ok=True)
         pointer.write_text(str(self.data_dir))
+        allowed = ", ".join(self.state.get("allow", [])) or "this machine only"
         click.echo("MSNoiseDB started.\n"
-                   f"Host     : {self.client_host}:{self.port}\n"
+                   f"Host     : {self.client_host}:{self.port}"
+                   + (f" (other machines: {socket.getfqdn()}:{self.port})"
+                      if self.state.get("allow") else "") + "\n"
                    f"User     : {MSNOISE_USER}\n"
-                   f"Password : {self.state['msnoise_password']}\n"
+                   f"Allowed  : {allowed}\n"
                    f"Data     : {self.data_dir}")
+
+    def change_password(self):
+        self.require_running()
+        if not self.state_path.exists():
+            raise click.ClickException("Old cluster: restart it with this version first.")
+        self.set_password(ask_password())
+        click.echo("Password changed. Update db.ini in your MSNoise projects.")
 
     def pg_ctl_start(self):
         # No pipes: on Windows the server would inherit them and block the caller.
@@ -291,14 +392,24 @@ def cli():
 
 @cli.command()
 @server_options
-@click.option("--password", help=f"Set the {MSNOISE_USER} password "
-                                 f"(default at creation: {MSNOISE_PASSWORD}).")
-@click.option("--allow", multiple=True, metavar="CIDR",
-              help="Also accept the msnoise user from this network, e.g. 10.0.0.0/8. "
-                   "Repeatable. Only for this start.")
-def start(port, host, data_dir, password, allow):
-    """Start the server (initialises the data directory if needed)."""
-    Server(data_dir, port, host).start(password, allow)
+@click.option("--allow", multiple=True, metavar="NETWORK",
+              help="Also accept the msnoise user from this network: e.g. 10.1.0.0/16, "
+                   "'node' (this node's /24) or 'none'. Repeatable, remembered.")
+def start(port, host, data_dir, allow):
+    """Start the server.
+
+    The first start creates the data directory and asks for the msnoise
+    password and the allowed networks. Without questions (scripts, jobs):
+    MSNOISEDB_PASSWORD=... msnoisedb start --allow node
+    """
+    Server(data_dir, port, host).start(parse_allow(allow) if allow else None)
+
+
+@cli.command()
+@server_options
+def password(port, host, data_dir):
+    """Change the msnoise password (asked twice, or MSNOISEDB_PASSWORD)."""
+    Server(data_dir, port, host).change_password()
 
 
 @cli.command()
