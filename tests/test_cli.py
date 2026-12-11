@@ -28,8 +28,9 @@ def msnoisedb(env, *args, cwd=None, input=None, check=True):
 
 def psql(env, sql, user="msnoise", password="msnoise", db="postgres", port=PORT):
     return subprocess.run(
-        ["psql", "-X", "-At", "-h", "127.0.0.1", "-p", port, "-U", user, "-d", db,
-         "-c", sql], env={**env, "PGPASSWORD": password}, capture_output=True, text=True)
+        ["psql", "-X", "-w", "-At", "-h", "127.0.0.1", "-p", port, "-U", user, "-d", db,
+         "-c", sql], env={**env, "PGPASSWORD": password}, capture_output=True, text=True,
+        stdin=subprocess.DEVNULL, timeout=60)
 
 
 @pytest.fixture(scope="module")

@@ -41,7 +41,8 @@ def pg_run(cmd, password=None, input=None, capture=True):
             f"'{cmd[0]}' not found. Install PostgreSQL "
             "(conda install -c conda-forge postgresql) or add its bin folder to PATH.")
     r = subprocess.run(cmd, input=input, text=True, env=pg_env(password),
-                       capture_output=capture)
+                       capture_output=capture,
+                       stdin=None if input is not None else subprocess.DEVNULL)
     if r.returncode != 0:
         msg = f"{cmd[0]} failed (exit {r.returncode})"
         if capture:
@@ -103,7 +104,7 @@ class Server:
 
     def psql(self, sql, db="postgres", tuples=False, **variables):
         """Run SQL as superuser. Use :'var' / :"var" in sql for quoted values."""
-        cmd = ["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
+        cmd = ["psql", "-X", "-w", "-q", "-v", "ON_ERROR_STOP=1",
                "-h", self.client_host, "-p", str(self.port),
                "-U", self.state["superuser"], "-d", db]
         if tuples:
@@ -164,7 +165,7 @@ class Server:
         """Clusters made by msnoisedb < 0.2 use 'trust': set a superuser password."""
         click.echo("Old cluster without password protection: securing it.")
         user, password = getpass.getuser(), secrets.token_urlsafe(24)
-        pg_run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", self.client_host,
+        pg_run(["psql", "-X", "-w", "-q", "-v", "ON_ERROR_STOP=1", "-h", self.client_host,
              "-p", str(self.port), "-U", user, "-d", "postgres"],
             input=f'ALTER ROLE "{user}" PASSWORD {literal(password)};\n')
         self.save_state(superuser=user, password=password)
@@ -256,14 +257,14 @@ class Server:
 
     def dump(self, name, path):
         self.require_running()
-        pg_run(["pg_dump", "-h", self.client_host, "-p", str(self.port),
+        pg_run(["pg_dump", "-w", "-h", self.client_host, "-p", str(self.port),
              "-U", self.state["superuser"], "-Fc", "-f", str(path), name],
             password=self.state["password"])
         click.echo(f"Database '{name}' saved to {path}")
 
     def restore(self, name, path):
         self.create_db(name)
-        pg_run(["pg_restore", "-h", self.client_host, "-p", str(self.port),
+        pg_run(["pg_restore", "-w", "-h", self.client_host, "-p", str(self.port),
              "-U", self.state["superuser"], "--no-owner", "--role", MSNOISE_USER,
              "-d", name, str(path)], password=self.state["password"])
         click.echo(f"Database '{name}' restored from {path}")
