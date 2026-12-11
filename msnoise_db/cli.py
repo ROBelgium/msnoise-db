@@ -9,6 +9,7 @@ import getpass
 import ipaddress
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -26,6 +27,9 @@ LEGACY_PASSWORD = "msnoise"
 STATE_FILE = "msnoisedb.json"
 CONF_FILE = "msnoisedb.conf"
 LOOPBACK = ("127.0.0.1/32", "::1/128")
+# Server settings stored at setup, changeable with start. MSNoise opens one
+# connection per open session (NullPool): about 1-2 per worker process.
+DEFAULTS = {"max_connections": 1000, "shared_buffers": "256MB"}
 
 
 def pg_env(password=None):
@@ -227,8 +231,8 @@ class Server:
             f"port = {self.port}\n"
             f"listen_addresses = '{listen}'\n"
             "unix_socket_directories = ''\n"
-            "max_connections = 1000\n"
-            "shared_buffers = 256MB\n"
+            f"max_connections = {self.setting('max_connections')}\n"
+            f"shared_buffers = {self.setting('shared_buffers')}\n"
             "password_encryption = 'scram-sha-256'\n")
         lines = ["# Written by msnoisedb at each start, edits are overwritten."]
         lines += [f"host all all {net} scram-sha-256" for net in LOOPBACK]
@@ -254,19 +258,23 @@ class Server:
             self.psql(f"CREATE ROLE {MSNOISE_USER} LOGIN CREATEDB;\n")
             self.set_password(password or ask_password())
 
-    def apply_allow(self):
-        """New allowed networks on a running server: reload, or tell to restart."""
+    def setting(self, name):
+        stored = self.state if self.state_path.exists() else {}
+        return stored.get(name, DEFAULTS[name])
+
+    def apply_changes(self):
+        """New settings on a running server: reload, or tell to restart."""
         conf = self.data_dir / CONF_FILE
         before = conf.read_text()
         self.write_config()
         pg_run(["pg_ctl", "reload", "-D", str(self.data_dir)])
         if conf.read_text() != before:
-            click.echo("The listen address changed: restart the server "
-                       "(msnoisedb stop, msnoisedb start).")
-        click.echo(f"Allowed networks: {', '.join(self.state['allow']) or 'none'}")
+            click.echo("Listen address, max_connections or shared_buffers changed: "
+                       "restart the server (msnoisedb stop, msnoisedb start).")
+        click.echo(f"Allowed networks: {', '.join(self.state.get('allow', [])) or 'none'}")
 
     # --- commands ----------------------------------------------------------
-    def setup(self, allow=None):
+    def setup(self, allow=None, settings=None):
         """Create the cluster and the msnoise user, then start."""
         if self.is_initialised():
             raise click.ClickException(
@@ -275,38 +283,42 @@ class Server:
         if allow is None:
             allow = ask_allow() if interactive() else []
         self.init()
-        self.save_state(port=self.port, host=self.host, allow=allow)
+        self.save_state(port=self.port, host=self.host, allow=allow, **(settings or {}))
         self.check_version()
         self.write_config()
         self.pg_ctl_start()
         self.create_msnoise_user(password)
         self.started()
 
-    def start(self, allow=None):
-        """allow: networks to store (None: keep the stored ones, []: none)."""
+    def start(self, allow=None, settings=None):
+        """allow: networks to store (None: keep the stored ones, []: none).
+        settings: max_connections / shared_buffers to store."""
+        settings = settings or {}
         if not self.is_initialised():
             raise click.ClickException(
                 f"No MSNoiseDB in {self.data_dir}. Create one with 'msnoisedb setup', "
                 "or give its folder with --data-dir.")
         if self.is_running():
             click.echo(f"Server already running for {self.data_dir}")
-            if allow is not None:
-                self.save_state(allow=allow)
-                self.apply_allow()
+            if allow is not None or settings:
+                if allow is not None:
+                    settings = {**settings, "allow": allow}
+                self.save_state(**settings)
+                self.apply_changes()
             return
         self.check_version()
         legacy = not self.state_path.exists()
         if legacy:
             self.write_config_legacy(allow or [])
         else:
-            self.save_state(port=self.port, host=self.host)
+            self.save_state(port=self.port, host=self.host, **settings)
             if allow is not None:
                 self.save_state(allow=allow)
             self.write_config()
         self.pg_ctl_start()
         if legacy:
             self.secure_legacy_cluster()
-            self.save_state(port=self.port, host=self.host, allow=allow or [])
+            self.save_state(port=self.port, host=self.host, allow=allow or [], **settings)
             self.write_config()
             pg_run(["pg_ctl", "reload", "-D", str(self.data_dir)])
             # scram cannot check the old md5 hash: set the old default again.
@@ -408,6 +420,27 @@ def server_options(f):
     return f
 
 
+def shared_buffers(ctx, param, value):
+    if value is not None and not re.fullmatch(r"\d+(kB|MB|GB|TB)", value):
+        raise click.BadParameter("e.g. 256MB or 2GB.")
+    return value
+
+
+def settings_options(f):
+    f = click.option("--shared-buffers", callback=shared_buffers,
+                     help=f"PostgreSQL shared_buffers, e.g. 2GB "
+                          f"(default {DEFAULTS['shared_buffers']}, remembered).")(f)
+    f = click.option("--max-connections", type=click.IntRange(10, 10000),
+                     help=f"Total connections, all workers on all nodes "
+                          f"(default {DEFAULTS['max_connections']}, remembered).")(f)
+    return f
+
+
+def settings(max_connections, shared_buffers):
+    return {k: v for k, v in [("max_connections", max_connections),
+                              ("shared_buffers", shared_buffers)] if v is not None}
+
+
 def allow_option(f):
     return click.option(
         "--allow", multiple=True, metavar="NETWORK",
@@ -424,7 +457,8 @@ def cli():
 @cli.command()
 @server_options
 @allow_option
-def setup(port, host, data_dir, allow):
+@settings_options
+def setup(port, host, data_dir, allow, max_connections, shared_buffers):
     """Create a new MSNoiseDB (once) and start it.
 
     Asks for the data directory, port, msnoise password and allowed networks.
@@ -437,15 +471,17 @@ def setup(port, host, data_dir, allow):
         if not port:
             port = click.prompt("Port", default=DEFAULT_PORT, type=int)
     Server(data_dir or Path.cwd() / "postgres_data", port, host).setup(
-        parse_allow(allow) if allow else None)
+        parse_allow(allow) if allow else None, settings(max_connections, shared_buffers))
 
 
 @cli.command()
 @server_options
 @allow_option
-def start(port, host, data_dir, allow):
+@settings_options
+def start(port, host, data_dir, allow, max_connections, shared_buffers):
     """Start the server set up with 'msnoisedb setup'."""
-    Server(data_dir, port, host).start(parse_allow(allow) if allow else None)
+    Server(data_dir, port, host).start(parse_allow(allow) if allow else None,
+                                       settings(max_connections, shared_buffers))
 
 
 @cli.command()

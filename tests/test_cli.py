@@ -196,3 +196,22 @@ def test_setup_once_and_port_remembered(env, tmp_path):
         assert psql(env, "select 1", port="5191").returncode == 0
     finally:
         msnoisedb(env, "stop", "--data-dir", data)
+
+
+def test_settings(env, tmp_path):
+    data = str(tmp_path / "pg")
+    args = ("--port", "5189", "--data-dir", data)
+    r = msnoisedb(env, "setup", *args, "--shared-buffers", "lots", check=False)
+    assert r.returncode == 2
+    msnoisedb(env, "setup", *args, "--max-connections", "50", "--shared-buffers", "64MB")
+    try:
+        assert psql(env, "show max_connections", port="5189").stdout.strip() == "50"
+        assert psql(env, "show shared_buffers", port="5189").stdout.strip() == "64MB"
+        r = msnoisedb(env, "start", *args, "--max-connections", "60")
+        assert "restart" in r.stdout
+        msnoisedb(env, "stop", *args)
+        msnoisedb(env, "start", *args)
+        assert psql(env, "show max_connections", port="5189").stdout.strip() == "60"
+        assert psql(env, "show shared_buffers", port="5189").stdout.strip() == "64MB"
+    finally:
+        msnoisedb(env, "stop", *args)

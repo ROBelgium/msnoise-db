@@ -133,7 +133,11 @@ On other nodes (HPC workers), the hostname is the server node's name, e.g.
 
 - Keep `postgres_data` on a local disk, not on a network file system
   (NFS, GPFS, Lustre).
-- The server accepts 1000 connections in total (all workers on all nodes).
+- `--max-connections` (default 1000) is the total for all workers on all
+  nodes; MSNoise uses about 1-2 per worker process. `--shared-buffers`
+  (default 256MB) is PostgreSQL's cache; 1-4 GB helps large projects. Both
+  are set at `setup`, changed with `start` (restart needed), and
+  remembered.
 - Linux, macOS and Windows (tested with conda-forge PostgreSQL; Linux also
   with the system PostgreSQL).
 - After a PostgreSQL major upgrade (e.g. 16 → 17), the old data directory
