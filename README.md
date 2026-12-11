@@ -48,10 +48,13 @@ Allowed  : this machine only
 Data     : /home/me/msnoisedb/postgres_data
 ```
 
-Without questions (scripts, batch jobs):
+Without questions (scripts, batch jobs), give the password in the
+`MSNOISEDB_PASSWORD` variable. Read it without echo, so it stays out of the
+shell history:
 
 ```sh
-MSNOISEDB_PASSWORD='...' msnoisedb setup --allow node
+read -rs MSNOISEDB_PASSWORD && export MSNOISEDB_PASSWORD
+msnoisedb setup --allow node
 ```
 
 ## Start and stop
@@ -71,7 +74,10 @@ questions.
 `--allow` (on `setup` or `start`) takes a network (`10.1.0.0/16`), `node`
 (this node's /24) or `none`. It is remembered; on a running server it is
 applied at once (a restart is needed when going from "this machine only" to
-a network).
+a network). Compute nodes are often on a larger network than the /24 of the
+login node: ask your admins and give it explicitly.
+
+The server does not restart by itself after a reboot: run `msnoisedb start`.
 
 ## Databases
 
@@ -99,23 +105,37 @@ On other nodes (HPC workers), the hostname is the server node's name, e.g.
 
 ## Security
 
-- Only this machine can connect, always with a password (scram-sha-256).
+- By default only this machine can connect. `--allow` opens the `msnoise`
+  user (not the superuser) to the given networks.
+- Every connection needs a password (scram-sha-256: the password itself is
+  never sent).
+- The traffic is not encrypted. With `--allow`, data travels in clear on
+  that network: only allow internal, trusted networks (e.g. the cluster's
+  private network), never the internet.
 - The PostgreSQL superuser has a random password, stored in
-  `postgres_data/msnoisedb.json`, readable by you only.
-- The `msnoise` password is chosen at setup. Passwords are never
-  command line arguments (visible to other users in `ps`).
-- `--allow` opens only the `msnoise` user to that network. Check with your
-  HPC admins that port 5099 is reachable and a server may run on the node.
-- Clusters created by MSNoiseDB 0.1 accepted any password. They are
-  secured on the next `start`; the `msnoise` password stays `msnoise`
-  until you run `msnoisedb password`.
-- After a password change, update `db.ini` in your MSNoise projects.
+  `postgres_data/msnoisedb.json`. On Linux and macOS only you can read the
+  data directory; on Windows it follows the folder's permissions.
+- The `msnoise` password gives access to all databases of this server:
+  anyone who knows it can read, change or drop your MSNoise projects. Choose
+  a real one on shared machines (cluster login nodes, lab servers).
+- MSNoise stores this password in clear in each project's `db.ini`. Keep
+  project folders private (`chmod 700`), and update `db.ini` after
+  `msnoisedb password`.
+- Passwords are never command line arguments (other users see those in
+  `ps`).
+- Clusters created by MSNoiseDB 0.1 accepted any password, from any local
+  user. `start` secures them; the `msnoise` password stays `msnoise` until
+  you run `msnoisedb password`.
+- Check with your HPC admins that a server may run on the node and that the
+  port is reachable from the compute nodes.
 
 ## Notes
 
 - Keep `postgres_data` on a local disk, not on a network file system
   (NFS, GPFS, Lustre).
-- The server accepts 1000 connections, enough for many workers.
+- The server accepts 1000 connections in total (all workers on all nodes).
+- Linux, macOS and Windows (tested with conda-forge PostgreSQL; Linux also
+  with the system PostgreSQL).
 - After a PostgreSQL major upgrade (e.g. 16 → 17), the old data directory
   does not start. Install the old version, `dump` the databases, then
   `restore` them in a new data directory.
